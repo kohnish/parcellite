@@ -1418,6 +1418,344 @@ void postition_history(GtkMenu *menu,gint *x,gint *y,gboolean *push_in, gpointer
 	
 }
 
+struct font_ctx {
+	PangoFontDescription *fd;
+};
+/***************************************************************************/
+/** Recursive helper for apply_menu_font.
+\n\b Arguments:
+widget - widget to modify, data - struct font_ctx
+\n\b Returns:
+****************************************************************************/
+static void apply_font_cb(GtkWidget *widget, gpointer data)
+{
+	struct font_ctx *ctx=(struct font_ctx *)data;
+	gtk_widget_modify_font(widget, ctx->fd);
+	if(GTK_IS_CONTAINER(widget))
+		gtk_container_foreach(GTK_CONTAINER(widget), apply_font_cb, ctx);
+}
+/***************************************************************************/
+/** Apply the configured menu_font_size preference to a widget tree.
+A size of 0 or less leaves the default font alone.
+\n\b Arguments:
+widget - top level widget (history menu)
+\n\b Returns:
+****************************************************************************/
+static void apply_menu_font(GtkWidget *widget)
+{
+	gint32 fsize;
+	PangoFontDescription *fd;
+	GtkSettings *st;
+	gchar *fname=NULL;
+	struct font_ctx ctx;
+	if(NULL == widget)
+		return;
+	fsize=get_pref_int32("menu_font_size");
+	if(fsize<=0)
+		return;
+	st=gtk_settings_get_default();
+	if(NULL != st)
+		g_object_get(st,"gtk-font-name",&fname,NULL);
+	fd=pango_font_description_from_string(fname?fname:"Sans");
+	g_free(fname);
+	if(NULL == fd)
+		return;
+	pango_font_description_set_size(fd, fsize*PANGO_SCALE);
+	ctx.fd=fd;
+	apply_font_cb(widget,&ctx);
+	pango_font_description_free(fd);
+}
+/***************************************************************************/
+/** Append a markup-escaped segment to a GString.
+\n\b Arguments:
+s - text, len - byte length
+\n\b Returns:
+****************************************************************************/
+static void sf_append_escaped(GString *out,const gchar *s,gsize len)
+{
+	gchar *e=g_markup_escape_text(s,len);
+	g_string_append(out,e);
+	g_free(e);
+}
+/***************************************************************************/
+/** Find needle in text at or after byte offset start. Comparison is
+case-sensitive when cs is TRUE, case-insensitive otherwise. Both strings
+must be valid UTF-8; offsets returned are byte offsets.
+\n\b Arguments:
+text - haystack, needle - query, cs - case sensitive, start - byte offset
+\n\b Returns: byte offset of match or -1, *mend = offset past match
+****************************************************************************/
+static glong sf_find(const gchar *text,const gchar *needle,gboolean cs,glong start,glong *mend)
+{
+	const gchar *t=text+start;
+	while(*t){
+		const gchar *tp=t,*np=needle;
+		while(*np){
+			gunichar tc=g_utf8_get_char(tp),nc=g_utf8_get_char(np);
+			gboolean eq=cs?(tc==nc):(g_unichar_tolower(tc)==g_unichar_tolower(nc));
+			if(!eq)
+				break;
+			tp=g_utf8_next_char(tp);
+			np=g_utf8_next_char(np);
+		}
+		if(!*np){
+			*mend=tp-text;
+			return t-text;
+		}
+		t=g_utf8_next_char(t);
+	}
+	return -1;
+}
+/***************************************************************************/
+/** Build the label markup for a history item: the plain (escaped) text,
+wrapped in <b>/<i> for the clipboard/primary decorations, with each
+occurrence of needle highlighted. needle NULL or empty = no highlight.
+\n\b Arguments:
+text - displayed item text, needle - search query, cs - case sensitive,
+deco - 0 none, 1 bold, 2 italic
+\n\b Returns: newly allocated markup string
+****************************************************************************/
+static gchar *sf_markup(const gchar *text,const gchar *needle,gboolean cs,gint deco)
+{
+	GString *inner=g_string_new(NULL);
+	const gchar *last=text;
+	glong pos=0,mend=0,m;
+	gboolean hl=NULL!=needle && 0!=*needle;
+	while(hl && (m=sf_find(text,needle,cs,pos,&mend))>=0){
+		sf_append_escaped(inner,last,(text+m)-last);
+		g_string_append(inner,"<span background=\"yellow\" foreground=\"black\">");
+		sf_append_escaped(inner,text+m,mend-m);
+		g_string_append(inner,"</span>");
+		last=text+mend;
+		pos=mend;
+	}
+	sf_append_escaped(inner,last,strlen(last));
+	if(1==deco){
+		gchar *r=g_strdup_printf("<b>%s</b>",inner->str);
+		g_string_free(inner,TRUE);
+		return r;
+	}
+	if(2==deco){
+		gchar *r=g_strdup_printf("<i>%s</i>",inner->str);
+		g_string_free(inner,TRUE);
+		return r;
+	}
+	return g_string_free(inner,FALSE);
+}
+/**max visibility/markup updates per idle pass while search filtering  */
+#define SF_FLIP_BATCH 50
+/***************************************************************************/
+/** Idle callback that applies pending search-filter visibility changes a
+batch at a time, so filtering a large history does not block the UI.
+\n\b Arguments:
+user_data - struct history_info
+\n\b Returns: G_SOURCE_REMOVE
+****************************************************************************/
+static gboolean apply_filter_visibility(gpointer user_data)
+{
+	struct history_info *h=(struct history_info *)user_data;
+	GList *children, *l;
+	gint ops=0;
+	h->filter_idle=0;
+	children=gtk_container_get_children(GTK_CONTAINER(h->menu));
+	for(l=children;l;l=l->next){
+		GtkWidget *child=(GtkWidget*)l->data;
+		gpointer dv=g_object_get_data(G_OBJECT(child),"search-vis");
+		gboolean work=FALSE;
+		if(NULL != dv &&
+		   gtk_widget_get_visible(child) != (2 == GPOINTER_TO_INT(dv))){
+			gtk_widget_set_visible(child, 2 == GPOINTER_TO_INT(dv));
+			work=TRUE;
+		}
+		if(NULL != g_object_get_data(G_OBJECT(child),"search-text")){
+			gpointer want=g_object_get_data(G_OBJECT(child),"search-want");
+			if(NULL != want){
+				GtkWidget *lbl=gtk_bin_get_child(GTK_BIN(child));
+				if(GTK_IS_LABEL(lbl))
+					gtk_label_set_markup(GTK_LABEL(lbl),(gchar*)want);
+				g_object_set_data_full(G_OBJECT(child),"search-cur",
+				                       g_strdup((gchar*)want),(GDestroyNotify)g_free);
+				g_object_set_data(G_OBJECT(child),"search-want",NULL);
+				work=TRUE;
+			}
+		}
+		if(work && ++ops >= SF_FLIP_BATCH)
+			break;
+	}
+	g_list_free(children);
+	if(ops >= SF_FLIP_BATCH)/**probably more to do  */
+		h->filter_idle=g_idle_add(apply_filter_visibility,h);
+	return G_SOURCE_REMOVE;
+}
+/***************************************************************************/
+/** Called when the search field text changes. Computes which history
+items match the query (stored in "search-vis") and hides separators, the
+title item and the "Empty" item while filtering. The actual show/hide of
+history items is deferred to apply_filter_visibility so large histories
+do not block input.
+\n\b Arguments:
+editable - the search entry, user_data - struct history_info
+\n\b Returns:
+****************************************************************************/
+static void search_entry_changed(GtkEditable *editable, gpointer user_data)
+{
+	struct history_info *h=(struct history_info *)user_data;
+	const gchar *query=gtk_entry_get_text(GTK_ENTRY(editable));
+	gboolean filtering = NULL!=query && 0!=*query;
+	gboolean cs=get_pref_int32("case_search");
+	gchar *ql=(filtering && !cs)?g_utf8_strdown(query,-1):NULL;
+	const gchar *needle=cs?query:ql;
+	GList *children=gtk_container_get_children(GTK_CONTAINER(h->menu));
+	GList *l;
+	gint pending=0;
+	for(l=children;l;l=l->next){
+		GtkWidget *child=(GtkWidget*)l->data;
+		gchar *st=g_object_get_data(G_OBJECT(child),"search-text");
+		if(NULL != st){
+			gchar *hay=cs?st:(gchar*)g_object_get_data(G_OBJECT(child),"search-text-lc");
+			gboolean match=!filtering || (NULL!=needle && NULL!=hay && NULL!=strstr(hay,needle));
+			g_object_set_data(G_OBJECT(child),"search-vis",GINT_TO_POINTER(match?2:1));
+			if(gtk_widget_get_visible(child) != match)
+				++pending;
+			/**queue label markup: highlight for matches, restore for
+			items that were highlighted and the query was cleared  */
+			{
+				gint deco=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child),"search-deco"));
+				gchar *want=NULL;
+				gboolean need=FALSE;
+				if(filtering && match){
+					want=sf_markup(st,query,cs,deco);
+					need=TRUE;
+				}else if(!filtering){
+					gchar *cur=(gchar*)g_object_get_data(G_OBJECT(child),"search-cur");
+					if(NULL!=cur && NULL!=strstr(cur,"<span")){
+						want=sf_markup(st,NULL,TRUE,deco);
+						need=TRUE;
+					}
+				}
+				if(need){
+					gchar *cur=(gchar*)g_object_get_data(G_OBJECT(child),"search-cur");
+					if(NULL==cur || 0!=strcmp(cur,want)){
+						g_object_set_data_full(G_OBJECT(child),"search-want",want,(GDestroyNotify)g_free);
+						++pending;
+					}else{
+						g_free(want);
+						g_object_set_data(G_OBJECT(child),"search-want",NULL);
+					}
+				}
+			}
+		}else{
+			gboolean hide=filtering &&
+				(GTK_IS_SEPARATOR_MENU_ITEM(child) || child==h->title_item ||
+				 (GTK_IS_MENU_ITEM(child) && !gtk_widget_get_sensitive(child)));
+			if(gtk_widget_get_visible(child) == hide)
+				gtk_widget_set_visible(child, !hide);
+		}
+	}
+	g_list_free(children);
+	g_free(ql);
+	if(pending && 0 == h->filter_idle)
+		h->filter_idle=g_idle_add(apply_filter_visibility,h);
+}
+/***************************************************************************/
+/** Called on Enter in the search field. Activates the first visible
+history item so the normal selection path is used.
+\n\b Arguments:
+entry - the search entry, user_data - struct history_info
+\n\b Returns:
+****************************************************************************/
+static void search_entry_activate(GtkEntry *entry, gpointer user_data)
+{
+	struct history_info *h=(struct history_info *)user_data;
+	GList *children=gtk_container_get_children(GTK_CONTAINER(h->menu));
+	GList *l;
+	for(l=children;l;l=l->next){
+		GtkWidget *child=(GtkWidget*)l->data;
+		gpointer dv=g_object_get_data(G_OBJECT(child),"search-vis");
+		gboolean vis=dv?2 == GPOINTER_TO_INT(dv):gtk_widget_get_visible(child);
+		if(NULL != g_object_get_data(G_OBJECT(child),"search-text") &&
+		   vis && GTK_IS_MENU_ITEM(child)){
+			gtk_menu_item_activate(GTK_MENU_ITEM(child));
+			break;
+		}
+	}
+	g_list_free(children);
+}
+/***************************************************************************/
+/** size-allocate handler for the search menu item: allocates the entry
+edge-to-edge inside the item, overriding the theme's horizontal-padding
+which leaves a large gap at the left of the menu.
+\n\b Arguments:
+widget - the search menu item, allocation - allocated area
+\n\b Returns:
+****************************************************************************/
+static void search_item_size_allocate(GtkWidget *widget,GtkAllocation *allocation,gpointer user_data)
+{
+	GtkBin *bin=GTK_BIN(widget);
+	GtkAllocation ca;
+	gint pad;
+	if(NULL==bin->child)
+		return;
+	pad=GTK_CONTAINER(widget)->border_width + widget->style->xthickness;
+	ca.x=allocation->x+pad;
+	ca.y=allocation->y+pad;
+	ca.width=MAX(1,allocation->width-2*pad);
+	ca.height=MAX(1,allocation->height-2*pad);
+	gtk_widget_size_allocate(bin->child,&ca);
+}
+/***************************************************************************/
+/** Create (once) and show the search entry at the top of the history
+menu, and give it keyboard focus.
+\n\b Arguments:
+h - struct history_info for this menu
+\n\b Returns:
+****************************************************************************/
+static void ensure_search_item(struct history_info *h)
+{
+	GtkWidget *entry;
+	if(NULL != h->search_item){
+		gtk_widget_show(h->search_item);
+		gtk_widget_grab_focus(h->search_entry);
+		return;
+	}
+	h->search_item=gtk_menu_item_new();
+	g_signal_connect(h->search_item,"size-allocate",(GCallback)search_item_size_allocate,NULL);
+	entry=gtk_entry_new();
+	gtk_entry_set_width_chars(GTK_ENTRY(entry), 30);
+	gtk_widget_set_tooltip_text(entry, _("Type to filter history"));
+	gtk_container_add(GTK_CONTAINER(h->search_item), entry);
+	g_signal_connect(entry,"changed",(GCallback)search_entry_changed,h);
+	g_signal_connect(entry,"activate",(GCallback)search_entry_activate,h);
+	gtk_menu_shell_insert(GTK_MENU_SHELL(h->menu), h->search_item, 0);
+	h->search_entry=entry;
+	apply_menu_font(h->search_item);
+	gtk_widget_show_all(h->search_item);
+	gtk_widget_grab_focus(entry);
+}
+/***************************************************************************/
+/** Handle a printable key press while the history menu is up: show the
+search field and append the character to it.
+\n\b Arguments:
+h - struct history_info, e - key event
+\n\b Returns: TRUE (the key was consumed)
+****************************************************************************/
+static gboolean search_field_char(struct history_info *h, GdkEventKey *e)
+{
+	gchar utf8[8];
+	gint n;
+	const gchar *cur;
+	gchar *nt;
+	ensure_search_item(h);
+	n=g_unichar_to_utf8(gdk_keyval_to_unicode(e->keyval),utf8);
+	utf8[n]=0;
+	cur=gtk_entry_get_text(GTK_ENTRY(h->search_entry));
+	nt=g_strconcat(cur,utf8,NULL);
+	gtk_entry_set_text(GTK_ENTRY(h->search_entry),nt);
+	g_free(nt);
+	gtk_editable_set_position(GTK_EDITABLE(h->search_entry),-1);
+	return TRUE;
+}
+
 /***************************************************************************/
 /** This handles events for the history menu, which is the parent of each
 item.
@@ -1476,16 +1814,41 @@ static gboolean key_release_cb (GtkWidget *w,GdkEventKey *e, gpointer user)
     return FALSE;
   }
 		
-  if(0 == get_pref_int32("type_search"))/**searching is turned off  */
+  if(0 == get_pref_int32("type_search") && 0 == get_pref_int32("search_field"))/**searching is turned off  */
     return FALSE;
 	/**ignore left-clicks  */
 	if(GDK_BUTTON_RELEASE==e->type && 3 == ((GdkEventButton *)e)->button)
 		return FALSE;
 		
-  if(GDK_KEY_PRESS == e->type && ' ' == e->keyval) /**ignore space presses  */
-    return TRUE;
-	if(GDK_KEY_PRESS == e->type)
+	if(GDK_KEY_PRESS == e->type){
+		if(get_pref_int32("search_field")){
+			if(NULL != h->search_entry &&
+			   !(e->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_META_MASK|GDK_SUPER_MASK|GDK_HYPER_MASK))){
+				if(0xff0d == e->keyval || 0xff8d == e->keyval){
+					search_entry_activate(GTK_ENTRY(h->search_entry),h);
+					return TRUE;
+				}
+				if(0xff08 == e->keyval){/**delete last char  */
+					const gchar *t=gtk_entry_get_text(GTK_ENTRY(h->search_entry));
+					gsize len=strlen(t);
+					if(len){
+						const gchar *prev=g_utf8_prev_char(t+len);
+						gchar *nt=g_strndup(t,prev-t);
+						gtk_entry_set_text(GTK_ENTRY(h->search_entry),nt);
+						gtk_editable_set_position(GTK_EDITABLE(h->search_entry),-1);
+						g_free(nt);
+					}
+					return TRUE;
+				}
+			}
+			if(e->keyval >= 0x20 && e->keyval < 0xff00 &&
+			   !(e->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_META_MASK|GDK_SUPER_MASK|GDK_HYPER_MASK)))
+				return search_field_char(h,e);/**show search field & add char  */
+		}
+		if(' ' == e->keyval) /**ignore space presses  */
+			return TRUE;
 		return FALSE;
+	}
     /**pass all other non-release events on  */
   if(GDK_KEY_RELEASE != e->type && GDK_BUTTON_RELEASE != e->type) 
     return FALSE;
@@ -1521,6 +1884,8 @@ static gboolean key_release_cb (GtkWidget *w,GdkEventKey *e, gpointer user)
 		}
 		return FALSE;
 	}	/**end alt key pressed  */
+	if(get_pref_int32("search_field"))
+		return FALSE;/**search entry widget handles the keys  */
 	if(e->state & (GDK_MODIFIER_MASK_MINE))	/**ignore all modifier keys  */
 		return FALSE;
 	if(e->state &GDK_SHIFT_MASK   && !get_pref_int32("case_search"))	/**ignore shift   */
@@ -1860,6 +2225,11 @@ u is history.
 void destroy_history_menu(GtkMenuShell *menu, gpointer u)
 {
 	/*g_printf("%s:\n",__func__); */
+	struct history_info *h=(struct history_info *)u;
+	if(NULL != h && 0 != h->filter_idle){
+		g_source_remove(h->filter_idle);
+		h->filter_idle=0;
+	}
 	selection_done(menu,u);	/**allow deleted items to be deleted.  */
 	gtk_widget_destroy((GtkWidget *)menu);
 }
@@ -1901,6 +2271,10 @@ static gboolean show_history_menu(gpointer data)
 	h.change_flag=0;
 	h.element_text=NULL;
 	h.wi.index=-1;
+	h.title_item=NULL;
+	h.search_item=NULL;
+	h.search_entry=NULL;
+	h.filter_idle=0;
   /**init our keystroke function  */
 	key_release_cb(NULL,NULL,NULL);
 	GList *element, *persistent=NULL;
@@ -2008,6 +2382,11 @@ static gboolean show_history_menu(gpointer data)
                        (GCallback)my_item_event, GINT_TO_POINTER(element_number));
 		  g_signal_connect((GObject*)menu_item,      "activate",
                        (GCallback)item_selected, GINT_TO_POINTER(element_number));
+		/**displayed & lowercased text used by the search field filter  */
+		g_object_set_data_full(G_OBJECT(menu_item), "search-text",
+		                       g_strdup(string->str), (GDestroyNotify)g_free);
+		g_object_set_data_full(G_OBJECT(menu_item), "search-text-lc",
+		                       g_utf8_strdown(string->str,-1), (GDestroyNotify)g_free);
 		
       
       /* Modify menu item label properties */
@@ -2020,25 +2399,22 @@ static gboolean show_history_menu(gpointer data)
 			}
       
       /* Check if item is also clipboard text and make bold */
-      if ((clipboard_temp) && (p_strcmp(hist_text, clipboard_temp) == 0))
       {
-        gchar* bold_text = g_markup_printf_escaped("<b>%s</b>", string->str);
-			  /*if( NULL == bold_text) g_fprintf(stderr,"NulBMKUp:'%s'\n",string->str); */
-        gtk_label_set_markup((GtkLabel*)item_label, bold_text);
-        g_free(bold_text);
-        h.clip_item=menu_item;
-				h.element_text=hist_text;
-			  h.wi.index=element_number;
-      }
-      else if ((primary_temp) && (p_strcmp(hist_text, primary_temp) == 0))
-      {
-        gchar* italic_text = g_markup_printf_escaped("<i>%s</i>", string->str);
-			  /*if( NULL == italic_text) g_fprintf(stderr,"NulIMKUp:'%s'\n",string->str); */
-        gtk_label_set_markup((GtkLabel*)item_label, italic_text);
-        g_free(italic_text);
-        h.clip_item=menu_item;
-			  h.element_text=hist_text;
-			  h.wi.index=element_number;
+        gint deco=0;
+        if ((clipboard_temp) && (p_strcmp(hist_text, clipboard_temp) == 0))
+          deco=1;
+        else if ((primary_temp) && (p_strcmp(hist_text, primary_temp) == 0))
+          deco=2;
+        g_object_set_data(G_OBJECT(menu_item),"search-deco",GINT_TO_POINTER(deco));
+        if(deco)
+        {
+          gchar* deco_text = sf_markup(string->str,NULL,TRUE,deco);
+          gtk_label_set_markup((GtkLabel*)item_label, deco_text);
+          g_object_set_data_full(G_OBJECT(menu_item),"search-cur",deco_text,(GDestroyNotify)g_free);
+          h.clip_item=menu_item;
+			h.element_text=hist_text;
+		  h.wi.index=element_number;
+        }
       }
 			if(persistent_history && c->flags &CLIP_TYPE_PERSISTENT){
 				persistent = g_list_prepend(persistent, menu_item);
@@ -2120,6 +2496,7 @@ next_loop:
 	g_list_free(persistent);
 /*	g_signal_connect(menu,"deactivate",(GCallback)destroy_history_menu,(gpointer)&h); */
 	g_signal_connect(menu,"selection-done",(GCallback)destroy_history_menu,(gpointer)&h);
+	apply_menu_font(menu);
   /* Popup the menu... */
   gtk_widget_show_all(menu);
   gtk_menu_popup((GtkMenu*)menu, NULL, NULL, get_pref_int32("history_pos")?postition_history:set_menu_xy, NULL, 1, gtk_get_current_event_time());

@@ -54,6 +54,9 @@ struct history_info{
   GtkWidget *clip_item; /**currently selected history item (represents clipboard)  */
 	gchar *element_text;	/**texts of selected history clipboard item  */
   GtkWidget *title_item;
+	GtkWidget *search_item;	/**menu item holding the search entry  */
+	GtkWidget *search_entry;	/**search-as-you-type entry  */
+	guint filter_idle;			/**idle source applying search visibility flips  */
 	GList *delete_list; /**struct s_item_info - for the delete list  */
 	GList *persist_list; /**struct s_item_info - for the persistent list  */
 	struct widget_info wi;  /**temp  for usage in popups  */
