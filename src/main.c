@@ -455,6 +455,9 @@ gchar *update_clipboard(GtkClipboard *clip,gchar *intext,  gint mode)
 			/**only check processed/changed. No need to update this clip, since the text is already there.  
 			   If we have identical lines except for whitespace, we also have to set the clipboard.
 			*/
+			/* Take ownership even when processing leaves the copied text unchanged. */
+			if(H_MODE_CHECK == mode)
+				set=1;
 #ifdef DEBUG_UPDATE		
 			if(set)
 				DTRACE(g_fprintf(stderr,"set=%d. c='%s' p='%s'\n",set,changed,processed));
@@ -692,6 +695,16 @@ gboolean check_clipboards_tic(gpointer data)
 #endif
 	return TRUE;
 }
+
+static void handle_owner_change(GtkClipboard *clip, GdkEvent *event,
+                                gpointer data)
+{
+	(void)clip;
+	(void)event;
+	(void)data;
+	check_clipboards(H_MODE_CHECK);
+}
+
 /* Called when execution action exits */
 static void action_exit(GPid pid, gint status, gpointer data)
 {
@@ -2721,6 +2734,10 @@ static void parcellite_init()
 /* Create clipboard */
   primary = gtk_clipboard_get(GDK_SELECTION_PRIMARY);
   clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+	g_signal_connect(clipboard, "owner-change",
+	                 G_CALLBACK(handle_owner_change), NULL);
+	g_signal_connect(primary, "owner-change",
+	                 G_CALLBACK(handle_owner_change), NULL);
 	/**check to see if optional helpers exist.  */
   check_for_tools();
 	if(FALSE ==g_thread_supported()){
