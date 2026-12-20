@@ -1542,57 +1542,10 @@ static gchar *sf_markup(const gchar *text,const gchar *needle,gboolean cs,gint d
 	}
 	return g_string_free(inner,FALSE);
 }
-/**max visibility/markup updates per idle pass while search filtering  */
-#define SF_FLIP_BATCH 50
-/***************************************************************************/
-/** Idle callback that applies pending search-filter visibility changes a
-batch at a time, so filtering a large history does not block the UI.
-\n\b Arguments:
-user_data - struct history_info
-\n\b Returns: G_SOURCE_REMOVE
-****************************************************************************/
-static gboolean apply_filter_visibility(gpointer user_data)
-{
-	struct history_info *h=(struct history_info *)user_data;
-	GList *children, *l;
-	gint ops=0;
-	h->filter_idle=0;
-	children=gtk_container_get_children(GTK_CONTAINER(h->menu));
-	for(l=children;l;l=l->next){
-		GtkWidget *child=(GtkWidget*)l->data;
-		gpointer dv=g_object_get_data(G_OBJECT(child),"search-vis");
-		gboolean work=FALSE;
-		if(NULL != dv &&
-		   gtk_widget_get_visible(child) != (2 == GPOINTER_TO_INT(dv))){
-			gtk_widget_set_visible(child, 2 == GPOINTER_TO_INT(dv));
-			work=TRUE;
-		}
-		if(NULL != g_object_get_data(G_OBJECT(child),"search-text")){
-			gpointer want=g_object_get_data(G_OBJECT(child),"search-want");
-			if(NULL != want){
-				GtkWidget *lbl=gtk_bin_get_child(GTK_BIN(child));
-				if(GTK_IS_LABEL(lbl))
-					gtk_label_set_markup(GTK_LABEL(lbl),(gchar*)want);
-				g_object_set_data_full(G_OBJECT(child),"search-cur",
-				                       g_strdup((gchar*)want),(GDestroyNotify)g_free);
-				g_object_set_data(G_OBJECT(child),"search-want",NULL);
-				work=TRUE;
-			}
-		}
-		if(work && ++ops >= SF_FLIP_BATCH)
-			break;
-	}
-	g_list_free(children);
-	if(ops >= SF_FLIP_BATCH)/**probably more to do  */
-		h->filter_idle=g_idle_add(apply_filter_visibility,h);
-	return G_SOURCE_REMOVE;
-}
 /***************************************************************************/
 /** Called when the search field text changes. Computes which history
-items match the query (stored in "search-vis") and hides separators, the
-title item and the "Empty" item while filtering. The actual show/hide of
-history items is deferred to apply_filter_visibility so large histories
-do not block input.
+items match the query, shows/hides them and updates label markup with
+match highlighting. Visibility and markup are applied synchronously.
 \n\b Arguments:
 editable - the search entry, user_data - struct history_info
 \n\b Returns:
@@ -1607,7 +1560,6 @@ static void search_entry_changed(GtkEditable *editable, gpointer user_data)
 	const gchar *needle=cs?query:ql;
 	GList *children=gtk_container_get_children(GTK_CONTAINER(h->menu));
 	GList *l;
-	gint pending=0;
 	for(l=children;l;l=l->next){
 		GtkWidget *child=(GtkWidget*)l->data;
 		gchar *st=g_object_get_data(G_OBJECT(child),"search-text");
@@ -1616,8 +1568,8 @@ static void search_entry_changed(GtkEditable *editable, gpointer user_data)
 			gboolean match=!filtering || (NULL!=needle && NULL!=hay && NULL!=strstr(hay,needle));
 			g_object_set_data(G_OBJECT(child),"search-vis",GINT_TO_POINTER(match?2:1));
 			if(gtk_widget_get_visible(child) != match)
-				++pending;
-			/**queue label markup: highlight for matches, restore for
+				gtk_widget_set_visible(child, match);
+			/**update label markup: highlight for matches, restore for
 			items that were highlighted and the query was cleared  */
 			{
 				gint deco=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child),"search-deco"));
@@ -1636,12 +1588,12 @@ static void search_entry_changed(GtkEditable *editable, gpointer user_data)
 				if(need){
 					gchar *cur=(gchar*)g_object_get_data(G_OBJECT(child),"search-cur");
 					if(NULL==cur || 0!=strcmp(cur,want)){
-						g_object_set_data_full(G_OBJECT(child),"search-want",want,(GDestroyNotify)g_free);
-						++pending;
-					}else{
+						GtkWidget *lbl=gtk_bin_get_child(GTK_BIN(child));
+						if(GTK_IS_LABEL(lbl))
+							gtk_label_set_markup(GTK_LABEL(lbl),want);
+						g_object_set_data_full(G_OBJECT(child),"search-cur",want,(GDestroyNotify)g_free);
+					}else
 						g_free(want);
-						g_object_set_data(G_OBJECT(child),"search-want",NULL);
-					}
 				}
 			}
 		}else{
@@ -1654,8 +1606,6 @@ static void search_entry_changed(GtkEditable *editable, gpointer user_data)
 	}
 	g_list_free(children);
 	g_free(ql);
-	if(pending && 0 == h->filter_idle)
-		h->filter_idle=g_idle_add(apply_filter_visibility,h);
 }
 /***************************************************************************/
 /** Called on Enter in the search field. Activates the first visible
@@ -2226,10 +2176,6 @@ void destroy_history_menu(GtkMenuShell *menu, gpointer u)
 {
 	/*g_printf("%s:\n",__func__); */
 	struct history_info *h=(struct history_info *)u;
-	if(NULL != h && 0 != h->filter_idle){
-		g_source_remove(h->filter_idle);
-		h->filter_idle=0;
-	}
 	selection_done(menu,u);	/**allow deleted items to be deleted.  */
 	gtk_widget_destroy((GtkWidget *)menu);
 }
@@ -2274,7 +2220,6 @@ static gboolean show_history_menu(gpointer data)
 	h.title_item=NULL;
 	h.search_item=NULL;
 	h.search_entry=NULL;
-	h.filter_idle=0;
   /**init our keystroke function  */
 	key_release_cb(NULL,NULL,NULL);
 	GList *element, *persistent=NULL;
