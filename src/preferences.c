@@ -86,6 +86,7 @@ struct myadj align_hist_lim={5, MAX_HISTORY, 1, 10};
 struct myadj align_line_lim={5, DEF_ITEM_LENGTH_MAX, 1, 5};
 struct myadj align_font_lim={0,72,1,5};
 struct myadj align_menu_h_lim={0,3840,10,100};
+struct myadj align_menu_w_lim={0,3840,10,100};
 struct pref_item {
 	gchar *name;		/**name/id to find pref  */
 	gint32 val;			/**int val  */
@@ -168,6 +169,7 @@ struct pref_item myprefs[]={
 	{.adj=&align_line_lim,.cval=NULL,.sig=NULL,.sec=PREF_SEC_DISP,.name="item_length",.type=PREF_TYPE_SPIN,.desc="Character length of items",.tip=NULL,.val=DEF_ITEM_LENGTH},  
 	{.adj=&align_font_lim,.cval=NULL,.sig=NULL,.sec=PREF_SEC_DISP,.name="menu_font_size",.type=PREF_TYPE_SPIN,.desc="Menu font size",.tip="Font size in points for the history menu. 0 uses the default font.",.val=0},  
 	{.adj=&align_menu_h_lim,.cval=NULL,.sig=NULL,.sec=PREF_SEC_DISP,.name="menu_max_height",.type=PREF_TYPE_SPIN,.desc="Menu max height",.tip="Maximum height in pixels for the history menu. 0 shows all items.",.val=0},
+	{.adj=&align_menu_w_lim,.cval=NULL,.sig=NULL,.sec=PREF_SEC_DISP,.name="menu_max_width",.type=PREF_TYPE_SPIN,.desc="Menu max width",.tip="Maximum width in pixels for the history menu. 0 uses automatic width.",.val=0},
   {.adj=NULL,.cval=NULL,.sig=NULL,.sec=PREF_SEC_DISP,.name="nop",.type=PREF_TYPE_SPACER,.desc=" ",.tip=NULL},
 	{.adj=NULL,.cval=NULL,.sig=NULL,.sec=PREF_SEC_DISP,.name="persistent_history",.type=PREF_TYPE_TOGGLE,.desc="Persistent History",.tip="If checked, enables the persistent history.",.val=FALSE},
 	{.adj=NULL,.cval=NULL,.sig=NULL,.sec=PREF_SEC_DISP,.name="persistent_separate",.type=PREF_TYPE_TOGGLE,.desc="Persistent As Separate List",.tip="If checked, puts the persistent history in a new list and enables the Persistent History HotKey. You will need to use the persistent history hotkey to see the history.",.val=FALSE},
@@ -557,6 +559,9 @@ void check_sanity(int mode)
 	x=get_pref_int32("menu_max_height");
   if (x < 0 || x > 3840)
     set_pref_int32("menu_max_height",0);
+	x=get_pref_int32("menu_max_width");
+  if (x < 0 || x > 3840)
+    set_pref_int32("menu_max_width",0);
 	x=get_pref_int32("ellipsize");
   if ((!x) || (x > 3) || (x < 0))
      set_pref_int32("ellipsize",DEF_ELLIPSIZE);

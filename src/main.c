@@ -2282,7 +2282,7 @@ static gboolean show_history_menu(gpointer data)
 	GList *lhist=NULL;
 	int single_line=get_pref_int32("single_line");
 	gint max_h=get_pref_int32("menu_max_height");
-	gint used_h=max_h>0?100:0;	/**reserve room for search field, separators & title items  */
+	gint max_w=get_pref_int32("menu_max_width");
 	
   /* Create the menu */
   menu = gtk_menu_new();
@@ -2391,20 +2391,6 @@ static gboolean show_history_menu(gpointer data)
 		g_object_set_data_full(G_OBJECT(menu_item), "search-text-lc",
 		                       g_utf8_strdown(string->str,-1), (GDestroyNotify)g_free);
 
-		/**enforce menu_max_height: skip items once the estimated menu
-		height is exceeded  */
-		if(max_h>0){
-			GtkRequisition rq;
-			gtk_widget_size_request(menu_item,&rq);
-			used_h+=rq.height+2;
-			if(used_h>max_h){
-				g_string_free(string,TRUE);
-				gtk_widget_destroy(menu_item);
-				goto next_loop;
-			}
-		}
-
-      
       /* Modify menu item label properties */
       item_label = gtk_bin_get_child((GtkBin*)menu_item);
 			if(single_line){
@@ -2412,6 +2398,10 @@ static gboolean show_history_menu(gpointer data)
 				gtk_label_set_single_line_mode((GtkLabel*)item_label, TRUE);
 			}	else{
 				gtk_label_set_single_line_mode((GtkLabel*)item_label, FALSE);
+			}
+			if(max_w>0){
+				gtk_label_set_ellipsize((GtkLabel*)item_label,ellipsize);
+				gtk_label_set_max_width_chars((GtkLabel*)item_label,item_length);
 			}
       
       /* Check if item is also clipboard text and make bold */
@@ -2516,6 +2506,33 @@ next_loop:
   /* Popup the menu... */
   gtk_widget_show_all(menu);
   gtk_menu_popup((GtkMenu*)menu, NULL, NULL, get_pref_int32("history_pos")?postition_history:set_menu_xy, NULL, 1, gtk_get_current_event_time());
+	if(max_h>0 || max_w>0){
+		GtkWidget *toplevel=gtk_widget_get_toplevel(menu);
+		GdkWindow *window;
+		gint width,height,new_width,new_height;
+		gtk_window_get_size(GTK_WINDOW(toplevel),&width,&height);
+		new_width=width;
+		new_height=height;
+		if(max_w>0 && new_width>max_w)
+			new_width=max_w;
+		if(max_h>0 && new_height>max_h)
+			new_height=max_h;
+		if(new_width<width || new_height<height){
+#if GTK_CHECK_VERSION(2,14,0)
+			window=gtk_widget_get_window(toplevel);
+#else
+			window=GTK_WIDGET(toplevel)->window;
+#endif
+			if(NULL!=window){
+				GtkAllocation allocation=GTK_WIDGET(menu)->allocation;
+				/* Keep the full menu requisition so GTK can scroll its contents. */
+				gdk_window_resize(window,new_width,new_height);
+				allocation.width=new_width;
+				allocation.height=new_height;
+				gtk_widget_size_allocate(menu,&allocation);
+			}
+		}
+	}
 	/**set last entry at first -fixes bug 2974614 */
 	if(get_pref_int32("reverse_history") && NULL != h.clip_item)
 		gtk_menu_shell_select_item((GtkMenuShell*)menu,h.clip_item);
