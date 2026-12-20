@@ -56,6 +56,8 @@ generally checking all these boxes is appropriate.
  'Y' - Y location in pixels. 0 is left of screen.
   
  'Max Data Size (MB)' - Set Maximum amount of data to copy for each entry in MBytes. 0 is no limit.
+
+ 'Auto Paste' - After selecting a history entry, send the configured paste action. 'Key' detects common terminal windows and Emacs to choose Ctrl-Shift-V or Ctrl-Y respectively, and uses Ctrl-V for other applications. 'Mouse' sends a middle click using PRIMARY, and 'Keyboard Input' types the entry as keystrokes.
 .TP
 .B Miscellaneous
  'Search As You Type' - If checked, does a search-as-you-type. Turns red if not found. Goes to top (Alt-E) line when no chars are entered for search
@@ -82,6 +84,8 @@ generally checking all these boxes is appropriate.
 .SH Display Tab
 .TP 
  'Menu font size' - Font size in points for the history menu. 0 uses the default font.
+.TP
+ 'Menu max height' - Maximum height in pixels for the history menu. 0 shows all items.
 .TP 
  'Show in Single line' does nothing.
 .TP 

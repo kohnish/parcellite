@@ -1927,39 +1927,125 @@ foundit:
 	TRACE(g_fprintf(stderr,"\n"));
 	return TRUE;
 }	
-extern char **environ;
-/***************************************************************************/
-/** Get environment vars
-\n\b Arguments:
-\n\b Returns:
-****************************************************************************/
-static gchar **get_environment( char *txt )
+enum auto_paste_mode {
+	AUTO_PASTE_MOUSE,
+	AUTO_PASTE_KEY,
+	AUTO_PASTE_TEXT
+};
+
+struct auto_paste_data {
+	enum auto_paste_mode mode;
+	gchar *text;
+};
+
+static gchar *get_active_window_class(void)
 {
-	gint i,l;
-	char **env;
-	for (l=0; NULL != environ[l]; ++l);
-	l+=2;/* allow for NULL and our env */
-	if(NULL == (env=malloc(l*sizeof(gchar *))))
+	gchar *window_argv[]={"xdotool","getactivewindow",NULL};
+	gchar *class_argv[]={"xdotool","getwindowclassname",NULL,NULL};
+	gchar *window_id=NULL,*window_class=NULL;
+	GError *error=NULL;
+	gint status;
+
+	if(!g_spawn_sync(NULL,window_argv,NULL,G_SPAWN_SEARCH_PATH,NULL,NULL,
+		&window_id,NULL,&status,&error)){
+		g_warning("Failed to determine the active window for auto-paste: %s",error->message);
+		g_error_free(error);
 		return NULL;
-	for (i=0; i<l-2; ++i)
-		env[i]=environ[i];
-	env[i++]=txt;
-	env[i]=NULL;
-	return env;
+	}
+	if(!g_spawn_check_exit_status(status,&error)){
+		g_warning("Failed to determine the active window for auto-paste: %s",error->message);
+		g_error_free(error);
+		g_free(window_id);
+		return NULL;
+	}
+	g_strstrip(window_id);
+	class_argv[2]=window_id;
+	if(!g_spawn_sync(NULL,class_argv,NULL,G_SPAWN_SEARCH_PATH,NULL,NULL,
+		&window_class,NULL,&status,&error)){
+		g_warning("Failed to determine the active application for auto-paste: %s",error->message);
+		g_error_free(error);
+		g_free(window_id);
+		return NULL;
+	}
+	g_free(window_id);
+	if(!g_spawn_check_exit_status(status,&error)){
+		g_warning("Failed to determine the active application for auto-paste: %s",error->message);
+		g_error_free(error);
+		g_free(window_class);
+		return NULL;
+	}
+	g_strstrip(window_class);
+	return window_class;
 }
 
-/***************************************************************************/
-/** Set clipboard from history list.
-\n\b Arguments:
-\n\b Returns:
-****************************************************************************/
+static void auto_paste_exit(GPid pid, gint status, gpointer user_data)
+{
+	GError *error=NULL;
+	if(!g_spawn_check_exit_status(status,&error)){
+		g_warning("xdotool auto-paste failed: %s",error->message);
+		g_error_free(error);
+	}
+	g_spawn_close_pid(pid);
+}
+
+static gboolean auto_paste_cb(gpointer user_data)
+{
+	struct auto_paste_data *paste=(struct auto_paste_data *)user_data;
+	GError *error=NULL;
+	GPid pid;
+	gchar *window_class=NULL,*window_class_lc=NULL;
+	const gchar *key="ctrl+v";
+	gchar *mouse_argv[]={"xdotool","click","--clearmodifiers","2",NULL};
+	gchar *key_argv[]={"xdotool","key","--clearmodifiers",NULL,NULL};
+	gchar *text_argv[]={"xdotool","type","--clearmodifiers","--delay","1",paste->text,NULL};
+	gchar **argv;
+
+	if(paste->mode==AUTO_PASTE_KEY){
+		window_class=get_active_window_class();
+		if(NULL!=window_class){
+			window_class_lc=g_ascii_strdown(window_class,-1);
+			if(NULL!=strstr(window_class_lc,"emacs"))
+				key="ctrl+y";
+			else if(NULL!=strstr(window_class_lc,"ghostty") ||
+			        NULL!=strstr(window_class_lc,"terminal") ||
+			        NULL!=strstr(window_class_lc,"konsole") ||
+			        NULL!=strstr(window_class_lc,"kitty") ||
+			        NULL!=strstr(window_class_lc,"alacritty") ||
+			        NULL!=strstr(window_class_lc,"wezterm") ||
+			        NULL!=strstr(window_class_lc,"urxvt") ||
+			        NULL!=strstr(window_class_lc,"rxvt") ||
+			        NULL!=strstr(window_class_lc,"xterm") ||
+			        NULL!=strstr(window_class_lc,"foot") ||
+			        NULL!=strstr(window_class_lc,"tilix") ||
+			        NULL!=strstr(window_class_lc,"terminator") ||
+			        NULL!=strstr(window_class_lc,"st-"))
+				key="ctrl+shift+v";
+		}
+		key_argv[3]=(gchar *)key;
+	}
+	argv=paste->mode==AUTO_PASTE_MOUSE?mouse_argv:
+		paste->mode==AUTO_PASTE_KEY?key_argv:text_argv;
+
+	if(!g_spawn_async(NULL,argv,NULL,G_SPAWN_SEARCH_PATH|G_SPAWN_DO_NOT_REAP_CHILD,
+		NULL,NULL,&pid,&error)){
+		g_warning("Failed to start xdotool auto-paste: %s",error->message);
+		g_error_free(error);
+	}else{
+		g_child_watch_add(pid,auto_paste_exit,NULL);
+	}
+	g_free(paste->text);
+	g_free(window_class_lc);
+	g_free(window_class);
+	g_free(paste);
+	return FALSE;
+}
+
 void set_clipboard_text(struct history_info *h, GList *element)
 {
-	int auto_whatever=0;
-	gchar *action=NULL;
+	gboolean auto_whatever=FALSE;
+	gboolean do_auto_paste=FALSE;
+	enum auto_paste_mode auto_paste=AUTO_PASTE_TEXT;
 	gchar *txt=NULL;
-	gchar *cmd=NULL;
-	gchar **env=NULL;
 	
 	if(NULL == find_h_item(h->delete_list,NULL,element)){	/**not in our delete list  */
 		/**make a copy of txt, because it gets freed and re-allocated.  */
@@ -1970,68 +2056,38 @@ void set_clipboard_text(struct history_info *h, GList *element)
 		if(use_primary)
 	  	    update_clipboard(primary, txt, H_MODE_LIST);	
 		
-		auto_whatever=1;
+		auto_whatever=TRUE;
 	}
   g_signal_emit_by_name ((gpointer)h->menu,"selection-done");
-	if(0 == auto_whatever)
+	if(!auto_whatever)
 		return;
 	/*g_printf("set_clip_text done\n");  */
 	
-	if (get_pref_int32("automatic_paste")) { /** mousedown 2 */
-		if(get_pref_int32("auto_mouse"))
-			action=g_strdup("mousedown 2 && xdotool mouseup 2'");
-		else if(get_pref_int32("auto_key"))
-			action=g_strdup("key ctrl+v'");
-	
-	
-		if( get_pref_int32("key_input")) {
-			gchar *xtxt;
-			int i, e, sl=strlen(txt);
-			for (i=e=0; i<sl; ++i){
-				if( 0x27 == txt[i] || 0x22 == txt[i])
-					++e;
-			}
-				
-			if(NULL == (xtxt=malloc(sl+e+2)))
-				goto done; /**system is likely about to die...  */
-			for (i=e=0; i<sl; ++i){
-				if(0x27 == txt[i] || 0x22 == txt[i])
-					xtxt[e++]='\\';
-			  xtxt[e++]=txt[i];
-			}
-			xtxt[e]=0;
-			/*action=g_strconcat("type \"",xtxt,"\"'",NULL); */
-			action=g_strconcat("txt=",xtxt,NULL);
-			free(xtxt);
+	if(get_pref_int32("automatic_paste")){
+		if(get_pref_int32("key_input")){
+			auto_paste=AUTO_PASTE_TEXT;
+			do_auto_paste=TRUE;
+		}else if(get_pref_int32("auto_mouse")){
+			auto_paste=AUTO_PASTE_MOUSE;
+			do_auto_paste=TRUE;
+			if(!use_primary)
+				gtk_clipboard_set_text(primary,txt,-1);
+		}else if(get_pref_int32("auto_key")){
+			auto_paste=AUTO_PASTE_KEY;
+			do_auto_paste=TRUE;
+			if(!use_copy)
+				gtk_clipboard_set_text(clipboard,txt,-1);
 		}
-	}	
-		
-	if(NULL == action)
-			goto done;
-	if(NULL == environ)
-		goto done;
-	env=get_environment(action);
-	if(NULL == env)
-		goto done;
-/*  cmd = g_strconcat("/bin/sh -c 'xdotool ", action, NULL); */
-	cmd = g_strconcat("/bin/sh -c 'xdotool type \"$txt\"'", NULL);
-/*	g_fprintf(stderr,"xdotool:#%s#\ntext:#%s#\n",cmd,txt);  */
-  GPid pid;
-  gchar **argv;
-	
-	g_shell_parse_argv(cmd, NULL, &argv, NULL);
-  g_free(cmd);
-  g_spawn_async(NULL, argv, env, G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &pid, NULL);
-  g_child_watch_add(pid, (GChildWatchFunc)action_exit, NULL);
-  g_strfreev(argv);
-  /**end from clipit 1.4.1 */
-done:
-	if(NULL != env)
-		g_free(env);
+	}
+	if(do_auto_paste){
+		struct auto_paste_data *paste=g_new0(struct auto_paste_data,1);
+		paste->mode=auto_paste;
+		paste->text=g_strdup(txt);
+		/* Let the menu close and the target application regain focus first. */
+		g_timeout_add(150,auto_paste_cb,paste);
+	}
 	if(NULL != txt)
 		g_free(txt);
-	if(NULL != action)
-		g_free(action);
 }
 
 
@@ -2225,6 +2281,8 @@ static gboolean show_history_menu(gpointer data)
 	GList *element, *persistent=NULL;
 	GList *lhist=NULL;
 	int single_line=get_pref_int32("single_line");
+	gint max_h=get_pref_int32("menu_max_height");
+	gint used_h=max_h>0?100:0;	/**reserve room for search field, separators & title items  */
 	
   /* Create the menu */
   menu = gtk_menu_new();
@@ -2332,7 +2390,20 @@ static gboolean show_history_menu(gpointer data)
 		                       g_strdup(string->str), (GDestroyNotify)g_free);
 		g_object_set_data_full(G_OBJECT(menu_item), "search-text-lc",
 		                       g_utf8_strdown(string->str,-1), (GDestroyNotify)g_free);
-		
+
+		/**enforce menu_max_height: skip items once the estimated menu
+		height is exceeded  */
+		if(max_h>0){
+			GtkRequisition rq;
+			gtk_widget_size_request(menu_item,&rq);
+			used_h+=rq.height+2;
+			if(used_h>max_h){
+				g_string_free(string,TRUE);
+				gtk_widget_destroy(menu_item);
+				goto next_loop;
+			}
+		}
+
       
       /* Modify menu item label properties */
       item_label = gtk_bin_get_child((GtkBin*)menu_item);
