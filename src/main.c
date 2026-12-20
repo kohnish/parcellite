@@ -1542,6 +1542,18 @@ static gchar *sf_markup(const gchar *text,const gchar *needle,gboolean cs,gint d
 	}
 	return g_string_free(inner,FALSE);
 }
+
+static void limit_history_menu_size_request(GtkWidget *widget,GtkRequisition *requisition,gpointer user_data)
+{
+	gint max_h=get_pref_int32("menu_max_height");
+	gint max_w=get_pref_int32("menu_max_width");
+	/* Limit the popup request, not the GtkMenu requisition used for scrolling. */
+	if(max_h>0 && requisition->height>max_h)
+		requisition->height=max_h;
+	if(max_w>0 && requisition->width>max_w)
+		requisition->width=max_w;
+}
+
 /***************************************************************************/
 /** Called when the search field text changes. Computes which history
 items match the query, shows/hides them and updates label markup with
@@ -2281,11 +2293,12 @@ static gboolean show_history_menu(gpointer data)
 	GList *element, *persistent=NULL;
 	GList *lhist=NULL;
 	int single_line=get_pref_int32("single_line");
-	gint max_h=get_pref_int32("menu_max_height");
 	gint max_w=get_pref_int32("menu_max_width");
 	
   /* Create the menu */
   menu = gtk_menu_new();
+	g_signal_connect(gtk_widget_get_toplevel(menu),"size-request",
+	                 (GCallback)limit_history_menu_size_request,NULL);
 	
   h.menu=hmenu=menu;
   h.clip_item=NULL;
@@ -2506,33 +2519,6 @@ next_loop:
   /* Popup the menu... */
   gtk_widget_show_all(menu);
   gtk_menu_popup((GtkMenu*)menu, NULL, NULL, get_pref_int32("history_pos")?postition_history:set_menu_xy, NULL, 1, gtk_get_current_event_time());
-	if(max_h>0 || max_w>0){
-		GtkWidget *toplevel=gtk_widget_get_toplevel(menu);
-		GdkWindow *window;
-		gint width,height,new_width,new_height;
-		gtk_window_get_size(GTK_WINDOW(toplevel),&width,&height);
-		new_width=width;
-		new_height=height;
-		if(max_w>0 && new_width>max_w)
-			new_width=max_w;
-		if(max_h>0 && new_height>max_h)
-			new_height=max_h;
-		if(new_width<width || new_height<height){
-#if GTK_CHECK_VERSION(2,14,0)
-			window=gtk_widget_get_window(toplevel);
-#else
-			window=GTK_WIDGET(toplevel)->window;
-#endif
-			if(NULL!=window){
-				GtkAllocation allocation=GTK_WIDGET(menu)->allocation;
-				/* Keep the full menu requisition so GTK can scroll its contents. */
-				gdk_window_resize(window,new_width,new_height);
-				allocation.width=new_width;
-				allocation.height=new_height;
-				gtk_widget_size_allocate(menu,&allocation);
-			}
-		}
-	}
 	/**set last entry at first -fixes bug 2974614 */
 	if(get_pref_int32("reverse_history") && NULL != h.clip_item)
 		gtk_menu_shell_select_item((GtkMenuShell*)menu,h.clip_item);
